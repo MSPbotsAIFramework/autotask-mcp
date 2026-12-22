@@ -220,8 +220,10 @@ class AutotaskClient:
         body: Any = None,
         auth: bool = True,
         retry_server_errors: bool = True,
+        extra_headers: dict[str, str] | None = None,
     ) -> httpx.Response:
         headers = self._auth_headers() if auth else {}
+        headers.update(extra_headers or {})
         if body is not None:
             headers["Content-Type"] = "application/json"
         clean = _clean_params(params)
@@ -260,8 +262,14 @@ class AutotaskClient:
         *,
         params: dict[str, Any] | None = None,
         body: Any = None,
+        headers: dict[str, str] | None = None,
+        absolute: bool = False,
+        retry_5xx: bool | None = None,
     ) -> Any:
         """Call ``path`` (relative to the zone REST base) and return the decoded JSON body.
+
+        ``absolute=True`` takes ``path`` from the zone host root (``/ATServicesRest/...``), ``headers`` adds
+        request headers (for example ``ImpersonationResourceId``) and ``retry_5xx=False`` retries only 429.
 
         Creates (POST outside ``/query``) are retried only on 429, so a slow 5xx after the record
         was written cannot create a duplicate.
@@ -269,8 +277,12 @@ class AutotaskClient:
         method = method.upper()
         self._auth_headers()  # fail fast (before any zone lookup) when the integration code is missing
         is_create = method == "POST" and not path.rstrip("/").lower().endswith(("/query", "/count"))
-        url = (await self.base_url()) + path
-        response = await self._send(method, url, params=params, body=body, retry_server_errors=not is_create)
+        base = await self.base_url()
+        url = (base.removesuffix(REST_PATH) if absolute else base) + path
+        retry = (not is_create) if retry_5xx is None else retry_5xx
+        response = await self._send(
+            method, url, params=params, body=body, retry_server_errors=retry, extra_headers=headers
+        )
         if response.status_code >= 400:
             raise _status_to_error(
                 response.status_code, _error_detail(response), business_rule=_has_error_list(response)
