@@ -24,7 +24,7 @@ def app(handler):
         return GenClient(CREDS, Settings(max_retries=2, call_budget_seconds=10), httpx.MockTransport(handler))
 
     mcp = FastMCP("t")
-    G.register(mcp, factory, check_grant=lambda n: True)
+    G.register(mcp, factory, check_grant=lambda n: True, served=("read", "restricted_read", "write", "high_risk"))
     return mcp
 
 
@@ -90,7 +90,7 @@ async def test_write_needs_confirm_and_grant():
     mcp = app(h)
     assert (await call(mcp, "autotask_delete_action_types", id=2))["error"]["code"] == "invalid_argument"
     closed = FastMCP("t2")
-    G.register(closed, lambda: None, check_grant=lambda n: False)
+    G.register(closed, lambda: None, check_grant=lambda n: False, served=("read", "restricted_read", "write", "high_risk"))
     assert (await call(closed, "autotask_get_tickets", id=1))["error"]["code"] == "unauthorized"
 
 
