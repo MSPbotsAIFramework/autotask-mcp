@@ -60,11 +60,12 @@ class GenClient:
         params: dict[str, Any] | None = None,
         json_body: Any = None,
         headers: dict[str, str] | None = None,
+        side_effect: bool = False,
         **_: Any,
     ) -> Any:
         method = method.upper()
         is_query = method == "POST" and path.rstrip("/").lower().endswith(("/query", "/query/count"))
-        retry_5xx = method == "GET" or is_query
+        retry_5xx = (method == "GET" or is_query) and not side_effect  # GET-typed state changes (e.g. TimeOffRequests Approve) are never retried
         try:
             async with AutotaskClient(self._creds, self._settings, self._transport) as client:
                 data = await client.request(

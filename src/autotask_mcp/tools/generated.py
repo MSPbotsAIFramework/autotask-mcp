@@ -199,12 +199,17 @@ def _build_fn(op, client_factory, check_grant, guard=None):
             return error_envelope("upstream_error", "Network error calling the vendor API.", not is_write)
         except Exception as exc:  # vendor client errors carry status_code
             st = getattr(exc, "status_code", None)
+            if getattr(exc, "_code", None) and callable(getattr(exc, "to_envelope", None)):
+                env = exc.to_envelope()  # vendor error with an explicit, actionable code (e.g. delegation not configured, timeout)
+                if is_write:  # the change may or may not have been applied: never advertise a blind retry
+                    d = json.loads(env)
+                    d["error"]["retryable"] = False
+                    env = json.dumps(d, ensure_ascii=False)
+                return env
             if st is None:
-                raise
+                return error_envelope("upstream_error", "Could not reach the vendor API.", not is_write)
             code = {400: "invalid_argument", 401: "unauthorized", 403: "unauthorized", 404: "not_found",
                     409: "conflict", 422: "invalid_argument", 429: "rate_limited"}.get(st, "upstream_error")
-            if getattr(exc, "_code", None) and callable(getattr(exc, "to_envelope", None)):
-                return exc.to_envelope()  # vendor error with an explicit, actionable code (e.g. delegation not configured)
             msg = str(exc)
             if is_write:
                 msg = "Could not confirm the change. Verify before retrying."
