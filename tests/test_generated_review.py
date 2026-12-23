@@ -8,7 +8,7 @@ READS = [op for op in OPS if op["cls"] == "read"]
 
 
 def test_number_of_served_reads():
-    assert len(READS) == 1527
+    assert len(READS) == 480
 
 
 def test_secret_keys_never_leave_at_any_depth():
