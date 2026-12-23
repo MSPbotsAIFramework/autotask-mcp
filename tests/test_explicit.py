@@ -8,7 +8,7 @@ from starlette.testclient import TestClient
 from autotask_mcp.config import Settings
 from autotask_mcp.server import create_app
 from autotask_mcp.tools import explicit
-from autotask_mcp.tools.generated_ops import OPS
+from autotask_mcp.tools.generated_ops import EXCLUDED, OPS
 
 OPEN = {explicit.HEADER: "1"}
 CREDS = {
@@ -19,6 +19,7 @@ CREDS = {
     "Accept": "application/json, text/event-stream",
 }
 READS = {op["name"] for op in OPS if op["cls"] == "read"}
+ALL = {op["name"] for op in OPS if op["name"] not in EXCLUDED}
 
 
 def _rpc_client(app, sent):
@@ -65,7 +66,8 @@ def test_listed_only_with_the_header(rpc, before):
     assert plain == original  # without the header the list is exactly what it was
     after = tools(rpc("tools/list", headers=OPEN))
     new = set(after) - set(plain)
-    assert new == READS
+    assert new == ALL - set(plain)  # every class is registered, all behind the header
+    assert READS - set(plain) <= new
     assert all(after[n]["_meta"][explicit.MARK] is True for n in new)
     assert {n: after[n] for n in plain} == plain  # the tools in use are listed exactly as before
 
@@ -80,11 +82,15 @@ def test_a_generated_tool_is_refused_without_the_header(rpc):
     assert len(rpc.sent) == 1
 
 
-@pytest.mark.parametrize("cls", ["write", "high_risk", "restricted_read"])
-def test_the_header_does_not_open_writes_or_secrets(rpc, cls):
-    names = [op["name"] for op in OPS if op["cls"] == cls]
+@pytest.mark.parametrize("cls", ["read", "restricted_read", "write", "high_risk"])
+def test_every_class_is_listed_only_with_the_header_and_refused_without(rpc, cls):
+    names = [op["name"] for op in OPS if op["cls"] == cls and op["name"] not in EXCLUDED]
     assert names
-    assert not set(names) & set(tools(rpc("tools/list", headers=OPEN)))
+    assert not set(names) & set(tools(rpc("tools/list")))
+    listed = tools(rpc("tools/list", headers=OPEN))
+    assert set(names) <= set(listed)
+    assert all(listed[n]["_meta"][explicit.MARK] is True for n in names)
     for name in names[:50]:
-        assert rpc("tools/call", {"name": name, "arguments": {"confirm": True}}, OPEN)["isError"]
+        refused = rpc("tools/call", {"name": name, "arguments": {}})
+        assert refused["isError"] and "Unknown tool" in refused["content"][0]["text"]
     assert not rpc.sent

@@ -20,12 +20,12 @@ from .generated_rows import checked_query
 _SECRET_KEYS = {"password", "secretkey", "secret", "authtoken", "accesstoken", "token", "apisecret"}
 
 
-def redact(data: Any) -> Any:
-    """Drop secret-valued fields from a decoded response."""
+def redact(data: Any, keep: frozenset = frozenset()) -> Any:
+    """Drop secret-valued fields from a decoded response (``keep``: lower-case names a secret tool returns on purpose)."""
     if isinstance(data, dict):
-        return {k: redact(v) for k, v in data.items() if str(k).lower() not in _SECRET_KEYS}
+        return {k: redact(v, keep) for k, v in data.items() if str(k).lower() not in _SECRET_KEYS or str(k).lower() in keep}
     if isinstance(data, list):
-        return [redact(v) for v in data]
+        return [redact(v, keep) for v in data]
     return data
 
 
@@ -65,6 +65,7 @@ class GenClient:
         json_body: Any = None,
         headers: dict[str, str] | None = None,
         side_effect: bool = False,
+        reveal_fields: frozenset = frozenset(),
         **_: Any,
     ) -> Any:
         method = method.upper()
@@ -79,7 +80,7 @@ class GenClient:
                 )
         except ApiError as exc:
             raise GenError(exc) from exc
-        return redact(data)
+        return redact(data, reveal_fields)
 
 
 def client_factory(settings: Settings):

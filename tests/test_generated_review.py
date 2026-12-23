@@ -12,14 +12,15 @@ from autotask_mcp.credentials import Credentials
 from autotask_mcp.server import create_mcp
 from autotask_mcp.tools.generated_client import GenClient
 from autotask_mcp.tools import explicit, generated
-from autotask_mcp.tools.generated_ops import DROP_FIELDS, FIELDS, OPS
+from autotask_mcp.tools.generated_ops import DROP_FIELDS, EXCLUDED, FIELDS, OPS
 from autotask_mcp.tools.generated_rows import MAX_ROWS, checked_query, shape
 
 READS = [op for op in OPS if op["cls"] == "read"]
+READ_NAMES = {op["name"] for op in READS}
 
 
 def test_number_of_served_reads():
-    assert len(READS) == 361
+    assert len(READS) == 362
 
 
 def test_secret_keys_never_leave_at_any_depth():
@@ -41,8 +42,8 @@ def test_untested_tools_say_so(monkeypatch):
         mcp = FastMCP("t")
         generated.register(mcp, lambda: None, check_grant=explicit.opened)
         tools = mcp._tool_manager.list_tools()
-        assert len(tools) == len(READS)
-        return {t.name for t in tools if "not yet tested with a live account" in t.description}
+        assert len(tools) == len([o for o in OPS if o["name"] not in EXCLUDED])
+        return {t.name for t in tools if "not yet tested with a live account" in t.description and t.name in READ_NAMES}
 
     names = {op["name"] for op in READS}
     one = READS[0]["name"]
