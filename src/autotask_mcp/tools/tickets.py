@@ -95,7 +95,17 @@ async def create_ticket_record(c: AutotaskClient, values: dict[str, Any]) -> dic
         result["assignedResourceRoleID"] = body["assignedResourceRoleID"]
     extra = values.get("ticketAdditionalContacts") or []
     if extra and ticket_id is not None:
-        result["additionalContacts"] = [await _add_contact(c, int(ticket_id), int(cid)) for cid in extra]
+        contacts = [await _add_contact(c, int(ticket_id), int(cid)) for cid in extra]
+        result["additionalContacts"] = contacts
+        problems = [x for x in contacts if not x["added"]]
+        if problems:
+            result["warning"] = (
+                f"Ticket {ticket_id} was created. Not every additional contact was added: "
+                + "; ".join(f"contact {x['contactID']} {x['outcome']}" for x in problems)
+                + f". Do not create the ticket again. To finish, POST /TicketAdditionalContacts with "
+                f'{{"ticketID": {ticket_id}, "contactID": <id>}} through autotask_raw_request; '
+                "for an unknown outcome check the ticket's additional contacts first."
+            )
     return result
 
 
@@ -109,7 +119,20 @@ async def _add_contact(c: AutotaskClient, ticket_id: int, contact_id: int) -> di
         )
         return {"contactID": contact_id, "added": True}
     except ApiError as exc:
-        return {"contactID": contact_id, "added": False, "error": exc.message}
+        if exc.status == 429:
+            state, outcome = "not_run", "was not added (429, did not run; it can be sent again shortly)"
+        elif "Result unknown" in exc.message:
+            state, outcome = "unknown", "may or may not have been added (check first)"
+        else:
+            state, outcome = "refused", f"was refused: {exc.message}"
+        return {
+            "contactID": contact_id,
+            "added": False,
+            "state": state,
+            "outcome": outcome,
+            "retryable": exc.status == 429,
+            "error": exc.message,
+        }
 
 
 def register(mcp: FastMCP, settings: Settings) -> None:
@@ -297,6 +320,7 @@ def register(mcp: FastMCP, settings: Settings) -> None:
             }
             await c.patch("/Tickets", body)
             ticket_id, created = a.ticketID, False
+            extras = {}
         else:
             new_ticket.pop("assignedResourceID", None)
             new_ticket.update(
@@ -309,6 +333,7 @@ def register(mcp: FastMCP, settings: Settings) -> None:
             new_ticket.setdefault("status", a.status)
             result = await create_ticket_record(c, new_ticket)
             ticket_id, created = result["id"], True
+            extras = {k: result[k] for k in ("additionalContacts", "warning") if k in result}
         return {
             "ticketID": ticket_id,
             "created": created,
@@ -316,6 +341,7 @@ def register(mcp: FastMCP, settings: Settings) -> None:
             "assignedResourceRoleID": chosen["roleID"],
             "loads": [{"resourceID": x["resourceID"], "load": x["load"]} for x in loads],
             "note": "Loads are counted at call time; concurrent calls are not serialized.",
+            **extras,
         }
 
 
