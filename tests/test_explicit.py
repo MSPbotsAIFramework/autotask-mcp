@@ -86,5 +86,5 @@ def test_the_header_does_not_open_writes_or_secrets(rpc, cls):
     assert names
     assert not set(names) & set(tools(rpc("tools/list", headers=OPEN)))
     for name in names[:50]:
-        assert rpc("tools/call", {"name": name, "arguments": {"confirm": True}}, OPEN)["isError"]
+        assert rpc("tools/call", {"name": name, "arguments": {}}, OPEN)["isError"]
     assert not rpc.sent

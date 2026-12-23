@@ -3,7 +3,8 @@
 Every generated tool (reads included) is shipped switched off: it carries
 _meta.requiresExplicitGrant=true and is listed and run only for requests that ask for it
 (explicit.py). Without a check_grant callable none is registered at all.
-Write and high_risk tools additionally need confirm=true. Responses are trimmed.
+Write, high_risk and restricted_read tools are written but only registered when `served` names their class (SERVED keeps
+them out). A change tool has no confirm parameter: it is sent once and its outcome is reported as it is. Responses are trimmed.
 """
 import inspect
 import json
@@ -16,6 +17,7 @@ from mcp.types import ToolAnnotations
 from pydantic import Field
 
 from . import explicit
+from . import generated_notes
 from . import generated_ops as _gops
 from .generated_ops import OPS
 
@@ -29,6 +31,13 @@ DROP_PATTERN = re.compile(getattr(_gops, "DROP_PATTERN", None) or r"(?!)", re.IG
 _PAIR_NAMES = ("name", "label", "fieldname", "field_name")
 _PAIR_VALUES = frozenset(("value", "display", "old_value", "new_value"))
 UNTESTED = getattr(_gops, "UNTESTED", False)
+# Classes that no live account has called yet; their tools always carry the untested note.
+NOT_LIVE = ("restricted_read", "write", "high_risk")
+# operations the entity help says the entity does not support (name -> reason): never registered
+EXCLUDED = dict(getattr(_gops, "EXCLUDED", {}))
+# change calls whose success answer must carry the id of the record (itemId)
+ACK_ID = frozenset(getattr(_gops, "ACK_ID", ()))
+FILE_BODY_NOTE = "[omitted: {n} characters of file content; this tool does not return file bodies]"
 
 # Classes that are registered at all. The header that opens gated tools can be set by any caller (explicit.py), so it is
 # no protection for tools that change data or return secrets: those stay out until something stronger decides (T-725).
@@ -86,6 +95,15 @@ def _deep(prefix: str, v: Any, out: dict) -> None:
         out[prefix] = v
 
 
+def _no_file_bodies(o: Any) -> Any:
+    """Attachment records carry the file as base64 in `data`; a cut copy is useless, so say it is not returned."""
+    if isinstance(o, dict):
+        return {k: (FILE_BODY_NOTE.format(n=len(v)) if str(k).lower() == "data" and isinstance(v, str) and len(v) > MAX_STR else _no_file_bodies(v)) for k, v in o.items()}
+    if isinstance(o, list):
+        return [_no_file_bodies(v) for v in o]
+    return o
+
+
 def render(data: Any) -> str:
     text = json.dumps(slim(data), ensure_ascii=False, separators=(",", ":"))
     if len(text) > MAX_CHARS:
@@ -120,12 +138,12 @@ def _ptype(p):
 
 def _build_fn(op, client_factory, check_grant, guard=None, shape=None):
     gated = True  # every generated tool is off by default (lead supplement 2026-12-22 11:45), reads included
-    confirm_needed = op["cls"] in ("write", "high_risk")
     # writes (incl. GET-typed writes) are never marked retryable; a read may use POST (a query with a JSON body)
-    is_write = confirm_needed or (op["method"] != "GET" and op["cls"] not in ("read", "restricted_read"))
+    is_write = op["cls"] in ("write", "high_risk") or (op["method"] != "GET" and op["cls"] not in ("read", "restricted_read"))
+    changes = op["cls"] != "read"
     sig = []
     for p in op["params"]:
-        desc = p["desc"] or p["wire"]
+        desc = (generated_notes.param_desc(op, p) if changes else None) or p["desc"] or p["wire"]
         if p.get("enum"):
             desc = f"{desc} (one of: {', '.join(map(str, p['enum']))})"
         ann = Annotated[_ptype(p), Field(description=f"[{p['loc']}] {desc}")]
@@ -145,17 +163,11 @@ def _build_fn(op, client_factory, check_grant, guard=None, shape=None):
             sig.append(inspect.Parameter("body", inspect.Parameter.KEYWORD_ONLY, annotation=ann))
         else:
             sig.append(inspect.Parameter("body", inspect.Parameter.KEYWORD_ONLY, default=None, annotation=ann | None))
-    if confirm_needed:
-        sig.append(inspect.Parameter(
-            "confirm", inspect.Parameter.KEYWORD_ONLY, default=False,
-            annotation=Annotated[bool, Field(description="Must be true to execute this change")]))
     sig.sort(key=lambda x: x.default is not inspect.Parameter.empty)
 
     async def fn(**kw):
         if gated and (check_grant is None or check_grant(op["name"]) is not True):
             return error_envelope("unauthorized", "Explicit grant required")
-        if confirm_needed and kw.pop("confirm", False) is not True:
-            return error_envelope("invalid_argument", "Explicit confirmation required (confirm=true)")
         client = client_factory()
         if client is None:
             return error_envelope("not_configured", "No credentials configured for this vendor.")
@@ -202,7 +214,7 @@ def _build_fn(op, client_factory, check_grant, guard=None, shape=None):
             kwargs[EXTRA_PARAM["kwarg"]] = kw[EXTRA_PARAM["name"]]
         if op.get("scopes"):
             kwargs["scopes"] = op["scopes"]
-        if confirm_needed and op["method"] == "GET":  # GET-typed operation that changes state: client must not retry it
+        if is_write and op["method"] == "GET":  # GET-typed operation that changes state: client must not retry it
             kwargs["side_effect"] = True
         if guard is not None and op.get("g"):
             kwargs["op"] = op
@@ -221,34 +233,40 @@ def _build_fn(op, client_factory, check_grant, guard=None, shape=None):
         try:
             data = await client.request(op["method"], path, **kwargs)
         except httpx.HTTPError:
-            return error_envelope("upstream_error", "Network error calling the vendor API.", not is_write)
+            return error_envelope("upstream_error", "Network error calling the vendor API." + (" Result unknown: the change may already have been carried out. Check first; do not run it again before that." if is_write else ""), not is_write)
         except Exception as exc:  # vendor client errors carry status_code
             if getattr(exc, "_code", None) and callable(getattr(exc, "to_envelope", None)):
                 return exc.to_envelope()  # vendor error with an explicit, actionable code (e.g. delegation not configured)
             st = getattr(exc, "status_code", None)
             if st is None:  # network error / timeout / any client failure without an HTTP status: envelope, never a bare ToolError
-                return error_envelope("upstream_error", "Network error calling the vendor API." + (" Could not confirm the change. Verify before retrying." if is_write else ""), not is_write)
+                return error_envelope("upstream_error", "Network error calling the vendor API." + (" Result unknown: the change may already have been carried out. Check first; do not run it again before that." if is_write else ""), not is_write)
             code = {400: "invalid_argument", 401: "unauthorized", 403: "unauthorized", 404: "not_found",
                     409: "conflict", 422: "invalid_argument", 429: "rate_limited"}.get(st, "upstream_error")
             msg = str(exc)
+            if is_write and getattr(exc, "err", None) is not None and getattr(exc.err, "code", None) == "invalid_argument":
+                code = "invalid_argument"  # the vendor refused it, even if it sent the refusal as a 500
             refused = getattr(exc, "refused", None)  # the vendor said no, so nothing was changed; the client may know better than the status
             refused = refused if isinstance(refused, bool) else 400 <= st < 500 and st != 408
             if is_write and not refused:
-                msg = "Could not confirm the change. Verify before retrying."
+                msg = "Result unknown: the change may already have been carried out. Check in the vendor system first; do not run it again before that."
             again = getattr(exc, "retryable", None)  # the client knows a refusal sent as a 500 from an outage
             again = again if isinstance(again, bool) else st in (0, 429) or st >= 500
             return error_envelope(code, msg, st == 429 or (again and not is_write), st)  # 429: not carried out, so it can be sent again
+        if is_write and op["name"] in ACK_ID and not (isinstance(data, dict) and data.get("itemId") not in (None, "")):
+            return error_envelope("upstream_error", "Result unknown: Autotask answered without the id of the record. The change may already have been carried out. Check in Autotask first; do not run it again before that.")
         if data is None:
             if is_write:
                 return json.dumps({"ok": True})
             return json.dumps({"empty": True, "note": "The vendor answered without any content."})
+        if op["cls"] == "restricted_read":
+            data = _no_file_bodies(data)
         text = shape(op, kw, data) if shape is not None else None  # vendor-specific paging
         return render(data) if text is None else text
 
     fn.__signature__ = inspect.Signature(sig, return_annotation=str)
     fn.__annotations__ = {q.name: q.annotation for q in sig} | {"return": str}  # fastmcp>=2 reads annotations, not __signature__
     fn.__name__ = op["name"]
-    fn.__doc__ = op["summary"] or op["name"]
+    fn.__doc__ = generated_notes.describe(op) if op["cls"] in ("write", "high_risk") else (op["summary"] or op["name"])
     return fn
 
 
@@ -265,7 +283,7 @@ def register(mcp, client_factory, *, check_grant=None, existing=(), guard=None, 
     for op in OPS:
         if op["name"] in existing:
             continue
-        if op["cls"] not in served:
+        if op["cls"] not in served or op["name"] in EXCLUDED:
             continue
         if check_grant is None:
             continue  # all generated tools (reads too) are only registered behind the grant gate
@@ -273,17 +291,17 @@ def register(mcp, client_factory, *, check_grant=None, existing=(), guard=None, 
             continue  # guarded ops are never exposed without their guardrail hook (fail closed)
         gated = True
         meta = {"category": "generated", "tags": ["generated", op["cls"]], "requiresExplicitGrant": gated}
-        note = {"read": "", "restricted_read": " [sensitive data]", "write": " [write: needs confirm=true]",
-                "high_risk": " [high risk: needs confirm=true]"}[op["cls"]]
-        if UNTESTED is True or (UNTESTED and op["name"] in UNTESTED):
+        note = {"read": "", "restricted_read": " [sensitive data]", "write": " [write: changes data]",
+                "high_risk": " [high risk: changes data]"}[op["cls"]]
+        if UNTESTED is True or op["cls"] in NOT_LIVE or (UNTESTED and op["name"] in UNTESTED):
             note += " [not yet tested with a live account]"
         _add_tool(
             mcp,
             _build_fn(op, client_factory, check_grant, guard, shape),
             name=op["name"],
-            description=(op["summary"] or op["name"]) + f" ({op['method']} {op['path']})" + note,
+            description=(generated_notes.describe(op) if op["cls"] in ("write", "high_risk") else (op["summary"] or op["name"])) + f" ({op['method']} {op['path']})" + note,
             annotations=_ann(op),
             meta=meta,
         )
     if check_grant is not None:
-        explicit.install(mcp, [op["name"] for op in OPS if op["name"] not in existing and op["cls"] in served])
+        explicit.install(mcp, [op["name"] for op in OPS if op["name"] not in existing and op["cls"] in served and op["name"] not in EXCLUDED])

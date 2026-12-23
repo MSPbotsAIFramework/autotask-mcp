@@ -1,6 +1,6 @@
 """Offline tests for spec-generated tools: one parametrized case per operation (in-process mock transport, no respx dependency).
 
-Checks method, URL path, query params, request body, grant/confirm gating, _meta/annotations by class,
+Checks method, URL path, query params, request body, grant gating, _meta/annotations by class,
 response trimming and the error envelope. No network, no credentials.
 """
 import json
@@ -16,7 +16,7 @@ except ImportError:  # standalone fastmcp>=2 (async registry accessors)
     _V1 = False
 
 from autotask_mcp.tools import generated as G
-from autotask_mcp.tools.generated_ops import OPS
+from autotask_mcp.tools.generated_ops import ACK_ID, EXCLUDED, OPS
 from autotask_mcp.tools.generated_client import GenClient
 from autotask_mcp.credentials import Credentials
 from autotask_mcp.config import Settings
@@ -124,8 +124,6 @@ def _args(op):
     a = {p["py"]: _val(p) for p in op["params"]}
     if op["body"]:
         a["body"] = _body(op)
-    if op["cls"] in ("write", "high_risk"):
-        a["confirm"] = True
     return a
 
 
@@ -168,13 +166,14 @@ def _expected_path(op):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("name", sorted(BY))
+@pytest.mark.parametrize("name", sorted(set(BY) - set(EXCLUDED)))
 async def test_tool(name):
     op = BY[name]
     app = _app()
+    ID = {"itemId": 5} if name in ACK_ID else {}
     with respx.mock(assert_all_called=True) as mock:
         route = mock.route(method=op["method"], path=_expected_path(op)).mock(
-            return_value=httpx.Response(200, json={"a": [1], "b": None, "c": "", "d": {}}))
+            return_value=httpx.Response(200, json={"a": [1], "b": None, "c": "", "d": {}, **ID}))
         out = _text(await app.call_tool(name, _args(op)))
         req = route.calls.last.request
     assert req.method == op["method"]
@@ -212,11 +211,11 @@ async def test_tool(name):
             assert req.content == b.encode()
     else:
         assert not req.content
-    assert json.loads(out) == {"a": [1]}  # nulls / empty values trimmed
+    assert json.loads(out) == {"a": [1], **ID}  # nulls / empty values trimmed
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("name", sorted(BY))
+@pytest.mark.parametrize("name", sorted(set(BY) - set(EXCLUDED)))
 async def test_gating_and_meta(name):
     op = BY[name]
     app = _app(grant=None)
@@ -232,10 +231,6 @@ async def test_gating_and_meta(name):
         route = mock.route().mock(return_value=httpx.Response(200, json={}))
         assert "unauthorized" in _text(await app.call_tool(name, _args(op)))
         app2 = _app(grant=lambda n: n == name)
-        if op["cls"] in ("write", "high_risk"):
-            a = _args(op)
-            a["confirm"] = False
-            assert "invalid_argument" in _text(await app2.call_tool(name, a))
         # grant for a different tool must not unlock this one
         app3 = _app(grant=lambda n: n != name)
         assert "unauthorized" in _text(await app3.call_tool(name, _args(op)))
@@ -243,7 +238,7 @@ async def test_gating_and_meta(name):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("name", sorted(BY))
+@pytest.mark.parametrize("name", sorted(set(BY) - set(EXCLUDED)))
 async def test_error_envelope(name):
     op = BY[name]
     app = _app()
@@ -284,7 +279,7 @@ async def test_registry_complete_and_unique():
     app = _app()
     names = await _names(app)
     assert len(OPS) == len(BY)
-    assert set(BY) <= set(names)
+    assert set(BY) - set(EXCLUDED) <= set(names) and not set(EXCLUDED) & set(names)
 
 
 def test_slim_caps():

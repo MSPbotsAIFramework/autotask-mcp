@@ -81,7 +81,7 @@ async def test_write_is_sent_once():
         seen.append(req)
         return httpx.Response(500, json={"errors": ["boom"]})
 
-    out = await call(app(h), "autotask_update_tickets", body={"id": 1, "title": "x"}, confirm=True)
+    out = await call(app(h), "autotask_update_tickets", body={"id": 1, "title": "x"})
     assert len(seen) == 1 and out["error"]["retryable"] is False and out["error"]["http_status"] == 500
     assert seen[0].method == "PATCH"
 
@@ -91,19 +91,18 @@ async def test_write_is_sent_once():
         seen.append(req)
         return httpx.Response(429)
 
-    out = await call(app(h2), "autotask_create_tickets", body={"title": "x"}, confirm=True)
+    out = await call(app(h2), "autotask_create_tickets", body={"title": "x"})
     assert len(seen) == 1 and out["error"]["retryable"] is True and "Nothing was changed" in out["error"]["message"]
 
 
-async def test_write_needs_confirm_and_grant():
+async def test_write_needs_grant_and_has_no_confirm():
     def h(req):
         raise AssertionError("must not be called")
 
-    mcp = app(h)
-    assert (await call(mcp, "autotask_delete_action_types", id=2))["error"]["code"] == "invalid_argument"
     closed = FastMCP("t2")
     G.register(closed, lambda: None, check_grant=lambda n: False, served=("read", "restricted_read", "write", "high_risk"))
     assert (await call(closed, "autotask_get_tickets", id=1))["error"]["code"] == "unauthorized"
+    assert (await call(closed, "autotask_delete_action_types", id=2))["error"]["code"] == "unauthorized"
 
 
 async def test_secrets_redacted_from_webhook_read():

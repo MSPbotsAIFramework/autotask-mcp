@@ -1,5 +1,5 @@
 """T-725 retrofit tests: network errors/timeouts return an error envelope (never raise); the GET-typed state change
-(TimeOffRequests Approve) is high_risk, needs confirm and is not retried; class assertions for the reclassified operations."""
+(TimeOffRequests Approve) is high_risk, is not retried; class assertions for the reclassified operations."""
 import json
 
 import httpx
@@ -56,18 +56,13 @@ def test_reclassified_operations():
 
 
 @pytest.mark.asyncio
-async def test_approve_is_confirm_gated_and_not_retried(monkeypatch):
+async def test_approve_is_not_retried(monkeypatch):
     op = _op("GET", "/v1.0/TimeOffRequests/{parentId}/Approve")
     tool = await _get_tool(_app(), op["name"])
     assert tool.meta["requiresExplicitGrant"] is True
     assert _ann_get(tool, "readOnlyHint") is False
     a = _args(op)
-    assert a["confirm"] is True
-    a["confirm"] = False
-    calls = _patch_send(monkeypatch, httpx.ReadTimeout("t"))
-    assert "invalid_argument" in _text(await _app().call_tool(op["name"], a))
-    assert not calls  # no confirm, no request
-    a["confirm"] = True
+    assert "confirm" not in a
     with respx.mock() as mock:
         route = mock.route(method="GET", path=op["path"].replace("{parentId}", "7")).mock(
             return_value=httpx.Response(503, json={"message": "boom"}))
