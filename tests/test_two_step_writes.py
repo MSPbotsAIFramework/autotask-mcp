@@ -136,3 +136,52 @@ async def test_warning_names_the_fallback_route_and_the_check(call):
     out = await call("autotask_create_ticket", companyID=1, title="t", description="d", ticketAdditionalContacts=[12])
     assert "404/405" in out["warning"] and "/Tickets/77/AdditionalContacts" in out["warning"]
     assert "autotask_raw_request GET /Tickets/77/AdditionalContacts" in out["warning"]
+
+
+@pytest.mark.parametrize("answer", [httpx.Response(200, json={}), httpx.Response(204)])
+@pytest.mark.parametrize("extra", [[], [12]])
+@respx.mock
+async def test_idless_ticket_post_is_unknown_with_or_without_contacts(call, answer, extra):
+    respx.post(f"{ZONE}/Tickets").mock(return_value=answer)
+    contacts = respx.post(f"{ZONE}/TicketAdditionalContacts").mock(return_value=httpx.Response(200, json={"itemId": 1}))
+    out = await call(
+        "autotask_create_ticket", companyID=1, title="t", description="d", ticketAdditionalContacts=extra
+    )
+    assert contacts.call_count == 0
+    assert out["id"] is None and out["created"] is None
+    assert "outcome is unknown" in out["warning"] and "Check for it before retrying" in out["warning"]
+    assert ("NOT added" in out["warning"]) is bool(extra)
+
+
+@pytest.mark.parametrize("answer", [httpx.Response(200, json={}), httpx.Response(204)])
+@pytest.mark.parametrize("extra", [[], [12]])
+@respx.mock
+async def test_assign_least_loaded_idless_ticket_post_is_not_created(call, answer, extra):
+    respx.post(f"{ZONE}/Tickets/query/count").mock(return_value=httpx.Response(200, json={"queryCount": 1}))
+    respx.post(f"{ZONE}/Tickets").mock(return_value=answer)
+    respx.post(f"{ZONE}/TicketAdditionalContacts").mock(return_value=httpx.Response(200, json={"itemId": 1}))
+    out = await call(
+        "autotask_assign_least_loaded_resource",
+        technicians=[{"resourceID": 4, "roleID": 30}],
+        status=1,
+        queueIDs=[5],
+        createTicket={"companyID": 1, "title": "t", "description": "d", "ticketAdditionalContacts": extra},
+    )
+    assert out["ticketID"] is None and out["created"] is None
+    assert "outcome is unknown" in out["warning"]
+
+
+@pytest.mark.parametrize("answer", [httpx.Response(200, json={}), httpx.Response(204)])
+@respx.mock
+async def test_idless_contact_answer_is_unknown_and_stops_the_rest(call, answer):
+    respx.post(f"{ZONE}/Tickets").mock(return_value=httpx.Response(200, json={"itemId": 77}))
+    extra = respx.post(f"{ZONE}/TicketAdditionalContacts").mock(return_value=answer)
+    out = await call(
+        "autotask_create_ticket", companyID=1, title="t", description="d", ticketAdditionalContacts=[12, 13]
+    )
+    assert extra.call_count == 1
+    first, second = out["additionalContacts"]
+    assert first["added"] is False and first["state"] == "unknown"
+    assert second["added"] is False and second["state"] == "not_run"
+    assert out["id"] == 77 and out["created"] is True
+    assert "check" in out["warning"] and "Do not create the ticket again" in out["warning"]

@@ -94,12 +94,12 @@ async def create_ticket_record(c: AutotaskClient, values: dict[str, Any]) -> dic
     if body.get("assignedResourceRoleID"):
         result["assignedResourceRoleID"] = body["assignedResourceRoleID"]
     extra = values.get("ticketAdditionalContacts") or []
-    if extra and ticket_id is None:
+    if ticket_id is None:
         result["created"] = None
         result["warning"] = (
             "The ticket request returned no ticket id, so the outcome is unknown: the ticket may or may not "
-            "have been created. Check for it before retrying (do not create it again blindly). "
-            f"The additional contacts {list(extra)} were NOT added."
+            "have been created. Check for it before retrying (do not create it again blindly)."
+            + (f" The additional contacts {list(extra)} were NOT added." if extra else "")
         )
     elif extra:
         contacts: list[dict[str, Any]] = []
@@ -139,11 +139,19 @@ def _not_sent(contact_id: int) -> dict[str, Any]:
 async def _add_contact(c: AutotaskClient, ticket_id: int, contact_id: int) -> dict[str, Any]:
     body = {"ticketID": ticket_id, "contactID": contact_id}
     try:
-        await c.first_route(
+        payload = await c.first_route(
             "POST",
             ["/TicketAdditionalContacts", f"/Tickets/{ticket_id}/AdditionalContacts"],
             body,
         )
+        if item_id(payload) is None:
+            return {
+                "contactID": contact_id,
+                "added": False,
+                "state": "unknown",
+                "outcome": "may or may not have been added (the answer had no id; check first)",
+                "retryable": False,
+            }
         return {"contactID": contact_id, "added": True}
     except ApiError as exc:
         if exc.status == 429:
@@ -359,7 +367,7 @@ def register(mcp: FastMCP, settings: Settings) -> None:
             )
             new_ticket.setdefault("status", a.status)
             result = await create_ticket_record(c, new_ticket)
-            ticket_id, created = result["id"], True
+            ticket_id, created = result["id"], result["created"]
             extras = {k: result[k] for k in ("additionalContacts", "warning") if k in result}
         return {
             "ticketID": ticket_id,
