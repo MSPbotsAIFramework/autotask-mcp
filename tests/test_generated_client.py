@@ -62,7 +62,7 @@ async def test_query_post_is_retried_on_500_and_sends_filter():
     assert seen[0].headers["UserName"] == "api-user@example.com" and seen[0].headers["ApiIntegrationCode"] == "CODE"
 
 
-async def test_write_not_retried_on_500_but_retried_on_429():
+async def test_write_is_sent_once():
     seen = []
 
     def h(req):
@@ -77,10 +77,10 @@ async def test_write_not_retried_on_500_but_retried_on_429():
 
     def h2(req):
         seen.append(req)
-        return httpx.Response(429) if len(seen) == 1 else httpx.Response(200, json={"itemId": 5})
+        return httpx.Response(429)
 
     out = await call(app(h2), "autotask_create_tickets", body={"title": "x"}, confirm=True)
-    assert len(seen) == 2 and out == {"itemId": 5}
+    assert len(seen) == 1 and out["error"]["retryable"] is False
 
 
 async def test_write_needs_confirm_and_grant():

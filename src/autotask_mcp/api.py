@@ -35,6 +35,7 @@ from .config import (
 from .credentials import Credentials
 
 RETRY_STATUSES = {429, 500, 502, 503, 504}
+NOT_SENT = (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)
 MAX_BACKOFF = 20.0
 MAX_RECORDS = 500  # Autotask hard limit per query call
 USER_AGENT = "mspbots-autotask-mcp/1.0"
@@ -121,6 +122,17 @@ def _status_to_error(status: int, detail: str, business_rule: bool = False) -> A
     if status == 429:
         return ApiError("rate_limited", "Autotask API usage threshold reached (429). Try again shortly.", True, status)
     return ApiError("upstream_error", f"Autotask returned {status}. {detail}".strip(), status >= 500, status)
+
+
+def unclear(why: str, status: int | None = None) -> ApiError:
+    """A change was sent and its outcome is unknown: say so, and never invite a blind repeat."""
+    return ApiError(
+        "upstream_error",
+        f"Result unknown: {why}. The change may already have been carried out. "
+        "Check in Autotask first; do not run it again before that.",
+        False,
+        status,
+    )
 
 
 def _retry_after(response: httpx.Response, attempt: int) -> float:
@@ -219,9 +231,10 @@ class AutotaskClient:
         params: dict[str, Any] | None = None,
         body: Any = None,
         auth: bool = True,
-        retry_server_errors: bool = True,
+        read: bool = True,
         extra_headers: dict[str, str] | None = None,
     ) -> httpx.Response:
+        """Reads are retried on 429/5xx/timeouts within the call budget; a write (``read=False``) is sent once."""
         headers = self._auth_headers() if auth else {}
         headers.update(extra_headers or {})
         if body is not None:
@@ -232,18 +245,20 @@ class AutotaskClient:
             try:
                 response = await self._http.request(method, url, params=clean, json=body, headers=headers)
             except httpx.TimeoutException as exc:
-                if retry_server_errors and attempt < self._settings.max_retries and self._time_left(1):
+                if read and attempt < self._settings.max_retries and self._time_left(1):
                     attempt += 1
                     await asyncio.sleep(min(2.0**attempt, MAX_BACKOFF))
                     continue
-                raise ApiError("upstream_error", "Autotask did not respond in time.", True) from exc
+                if not read and not isinstance(exc, NOT_SENT):
+                    raise unclear("Autotask did not respond in time") from exc
+                raise ApiError("upstream_error", "Autotask did not respond in time.", read) from exc
             except httpx.HTTPError as exc:
-                raise ApiError("upstream_error", f"Could not reach Autotask: {type(exc).__name__}.", True) from exc
+                if not read and not isinstance(exc, NOT_SENT):
+                    raise unclear(f"the connection to Autotask broke ({type(exc).__name__})") from exc
+                raise ApiError("upstream_error", f"Could not reach Autotask: {type(exc).__name__}.", read) from exc
 
             status = response.status_code
-            retryable = status == 429 or (
-                retry_server_errors and status in RETRY_STATUSES and not _has_error_list(response)
-            )
+            retryable = read and (status == 429 or (status in RETRY_STATUSES and not _has_error_list(response)))
             if retryable and attempt < self._settings.max_retries:
                 wait = _retry_after(response, attempt + 1)
                 if self._time_left(wait):
@@ -269,29 +284,42 @@ class AutotaskClient:
         """Call ``path`` (relative to the zone REST base) and return the decoded JSON body.
 
         ``absolute=True`` takes ``path`` from the zone host root (``/ATServicesRest/...``), ``headers`` adds
-        request headers (for example ``ImpersonationResourceId``) and ``retry_5xx=False`` retries only 429.
+        request headers (for example ``ImpersonationResourceId``) and ``retry_5xx=False`` marks a GET that
+        changes state.
 
-        Creates (POST outside ``/query``) are retried only on 429, so a slow 5xx after the record
-        was written cannot create a duplicate.
+        Anything but a GET or a POST ``/query`` is a write: it is sent once, and an answer that does not show
+        whether it was carried out is reported as such.
         """
         method = method.upper()
         self._auth_headers()  # fail fast (before any zone lookup) when the integration code is missing
-        is_create = method == "POST" and not path.rstrip("/").lower().endswith(("/query", "/count"))
+        is_query = method == "POST" and path.rstrip("/").lower().endswith(("/query", "/count"))
+        read = (method in ("GET", "HEAD") or is_query) and retry_5xx is not False
         base = await self.base_url()
         url = (base.removesuffix(REST_PATH) if absolute else base) + path
-        retry = (not is_create) if retry_5xx is None else retry_5xx
-        response = await self._send(
-            method, url, params=params, body=body, retry_server_errors=retry, extra_headers=headers
-        )
-        if response.status_code >= 400:
-            raise _status_to_error(
-                response.status_code, _error_detail(response), business_rule=_has_error_list(response)
-            )
-        if response.status_code == 204 or not response.content:
+        response = await self._send(method, url, params=params, body=body, read=read, extra_headers=headers)
+        status = response.status_code
+        refused = _has_error_list(response)
+        if not read and (300 <= status < 400 or status == 408 or (status >= 500 and not refused)):
+            detail = _error_detail(response) if status >= 400 else ""
+            raise unclear(f"Autotask returned {status}" + (f" ({detail[:300]})" if detail else ""), status)
+        if 300 <= status < 400:
+            message = f"Autotask answered with a redirect ({status}). Check the API URL."
+            raise ApiError("upstream_error", message, False, status)
+        if status >= 400:
+            error = _status_to_error(status, _error_detail(response), business_rule=refused)
+            error.retryable = error.retryable and read
+            raise error
+        if status == 204:
+            return None
+        if not response.content.strip():
+            if not read:  # Autotask answers a change with the id of the record
+                raise unclear("Autotask returned an empty response", status)
             return None
         try:
             return response.json()
         except ValueError as exc:
+            if not read:
+                raise unclear("Autotask returned a response that is not JSON", status) from exc
             raise ApiError("upstream_error", "Autotask returned a response that is not JSON.", True) from exc
 
     async def get(self, path: str, params: dict[str, Any] | None = None) -> Any:
