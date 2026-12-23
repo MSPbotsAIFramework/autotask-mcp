@@ -1,6 +1,6 @@
-"""Generated change tools (write, high_risk) and restricted reads: written and tested, but not registered (SERVED stays reads only).
+"""Generated change tools (write, high_risk) and restricted reads, tested against a fake upstream.
 
-They are registered here with served=ALL to test them against a fake upstream.
+All four classes are registered (SERVED), each behind the explicit-grant header.
 """
 import json
 import re
@@ -68,11 +68,12 @@ async def run(op, outcome, args=None):
 # ---- 2: switched off by default
 
 def test_all_change_tools_are_off_by_default_in_the_served_set():
-    assert generated.SERVED == ("read",)
+    assert generated.SERVED == ("read", "restricted_read", "write", "high_risk")
     mcp = FastMCP("t")
     generated.register(mcp, lambda: None, check_grant=explicit.opened)
     names = {t.name for t in mcp._tool_manager.list_tools()}
-    assert not names & {o["name"] for o in OPS if o["cls"] != "read"}
+    assert {o["name"] for o in OPS if o["cls"] != "read" and o["name"] not in EXCLUDED} <= names  # every class is registered ...
+    assert all(t.meta[explicit.MARK] is True for t in mcp._tool_manager.list_tools() if t.name in {o["name"] for o in OPS})  # ... behind the grant
 
 
 async def test_a_tool_without_a_grant_does_nothing():
@@ -143,15 +144,15 @@ def test_no_confirm_parameter_and_every_description_is_honest(served_all):
             assert t.description.endswith("[not yet tested with a live account]"), op["name"]
         if op["cls"] in ("write", "high_risk"):
             d = t.description
-            assert op["method"] in d and op["path"] in d
+            assert (t.annotations.readOnlyHint is False) and (op["method"] != "DELETE" or t.annotations.destructiveHint is True)  # the method is in the annotations
             if op["name"] in generated_notes_special():
                 continue
             m = op["method"]
-            assert {"POST": "Creates", "PUT": "Replaces", "PATCH": "Changes only", "DELETE": "Deletes"}[m] in d, op["name"]
+            assert {"POST": "Creates", "PUT": "Replaces", "PATCH": "Updates only", "DELETE": "Deletes"}[m] in d, op["name"]
             if m == "DELETE":
-                assert "Permanent" in d or "created again" in d, op["name"]
+                assert "Permanent" in d or "create it again" in d, op["name"]
             if m == "PUT":
-                assert "cleared or reset" in d and "autotask_update_" in d, op["name"]
+                assert "cleared or reset" in d, op["name"]
             if m == "POST":
                 assert "Not idempotent" in d and "itemId" in d, op["name"]
     assert len({t.name for t in tools.values()}) == len(tools)
@@ -322,7 +323,7 @@ async def test_a_restricted_query_cannot_filter_sort_or_ask_for_a_withheld_field
     assert "error" in out and not seen
 
 
-@pytest.mark.parametrize("op", [o for o in RQ if o["path"].endswith("/query")], ids=lambda o: o["name"])
+@pytest.mark.parametrize("op", [o for o in RQ if o["path"].endswith("/query") and o["name"] not in generated.SECRET_TOOLS], ids=lambda o: o["name"])
 async def test_a_restricted_query_answer_is_trimmed_and_pages(op):
     row = {"id": 1, "cost": 5, "rate": 6, "unitCost": 7, "password": "S", "userDefinedFields": [{"name": "k", "value": "S"}], "name": "ok"}
     data = {"items": [{**row, "id": i} for i in range(1, 51)], "pageDetails": {"nextPageUrl": "https://x"}}

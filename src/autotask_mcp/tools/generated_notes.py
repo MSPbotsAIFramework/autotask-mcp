@@ -81,6 +81,30 @@ SPECIAL = {
     "autotask_create_purchase_order_item_receiving_child": (
         "Records the receipt of the purchase order item whose id is parent_id. Changes received quantities and inventory; each call records another receipt, so do not repeat it without checking."
     ),
+    "autotask_create_inventory_transfers": (
+        "Transfers stock between two inventory locations: records an inventory transfer and moves the stocked quantities. "
+        "Each call moves stock again, so do not repeat it without checking; undo it with a transfer back."
+    ),
+    "autotask_create_ticket_change_request_approvals_child": (
+        "Records an approval vote on the change request of the ticket whose id is parent_id and can change the ticket's change approval status. "
+        "Each call adds another vote, so do not repeat it without checking; deleting the approval removes the vote."
+    ),
+    "autotask_create_billing_item_approval_levels": (
+        "Records an approval of a billing item at an approval level, which can release the item for invoicing. "
+        "Each call adds another approval level record, so do not repeat it without checking."
+    ),
+    "autotask_create_ticket_checklist_libraries": (
+        "Adds the items of a checklist library to a ticket. Each call adds the items again, so do not repeat it without checking."
+    ),
+    "autotask_create_ticket_checklist_libraries_child": (
+        "Adds the items of a checklist library to the ticket whose id is parent_id. Each call adds the items again, so do not repeat it without checking."
+    ),
+    "autotask_create_document_checklist_libraries": (
+        "Adds the items of a checklist library to a document. Each call adds the items again, so do not repeat it without checking."
+    ),
+    "autotask_create_document_checklist_libraries_child": (
+        "Adds the items of a checklist library to the document whose id is parent_id. Each call adds the items again, so do not repeat it without checking."
+    ),
     "autotask_replace_company_invoice_settings": (
         "Replaces the invoice settings of the company (invoice emailing, other emails, tax exemption, tax id, tax region). Fields left out are reset; "
         "the old values are not kept, send them again to restore them."
@@ -122,13 +146,12 @@ def _parent(op: dict) -> str | None:
 def _required(op: dict) -> str:
     fields = REQUIRED.get(entity(op))
     if fields:
-        return f" Fields Autotask lists as required: {fields.replace(' ', ', ')} (some only under conditions)."
-    return " Autotask's entity page lists no required fields; autotask_get_field_info shows what the entity accepts."
+        return f" Required: {fields.replace(' ', ', ')} (some conditional)."
+    return " No required fields listed."
 
 
 def _prefer(op: dict) -> str:
-    name = op["name"].replace("autotask_replace_", "autotask_update_")
-    return f" Prefer {name} to change single fields."
+    return ""
 
 
 def describe(op: dict) -> str:
@@ -137,40 +160,79 @@ def describe(op: dict) -> str:
         return SPECIAL[op["name"]]
     cls, method, name = op["cls"], op["method"], label(op)
     ent = entity(op)
-    where = f" under the {_parent(op)} record whose id is parent_id" if _parent(op) else ""
+    where = ""  # the parent_id parameter names the parent record
     if cls == "restricted_read":
         return op["summary"]
+    extra = _CHANGE.get(ent, "")
     if method == "POST":
-        extra = _CHANGE.get(ent, "")
-        return (
-            f"Creates one new {name}{where} in Autotask. Not idempotent: each call creates another record, so do not repeat it without "
-            f"checking. Returns the new record's id (itemId).{_required(op)} {extra}"
-        ).strip()
+        return f"Creates one new {name}{where}. Not idempotent: a repeat creates another record. Returns itemId.{_required(op)} {extra}".strip()
     if method == "PUT":
-        extra = _CHANGE.get(ent, "")
-        return (
-            f"Replaces the whole {name}{where}; the body must include its id. Fields left out are cleared or reset to their defaults and the "
-            f"old values are not kept (send them again to restore them).{_prefer(op)} {extra}"
-        ).strip()
+        return (f"Replaces the whole {name}{where} (body needs id): omitted fields are cleared or reset to defaults; "
+                f"old values are not kept.{_prefer(op)} {extra}").strip()
     if method == "PATCH":
-        extra = _CHANGE.get(ent, "")
-        return (
-            f"Changes only the fields given in the body of one existing {name}{where}; the body must include its id. Other fields keep their "
-            f"values. The old values are not kept: to undo, send them again. {extra}"
-        ).strip()
+        return (f"Updates only the fields in the body of one {name}{where} (body needs id); other fields keep their values. "
+                f"Old values are not kept. {extra}").strip()
     if method == "DELETE":
         if _LINK.search(op["oid"]) or _LINK.search(op["name"]):
-            undo = "Only the link is removed: it can be created again with the matching create tool, but gets a new id."
+            undo = "Only the link is removed; create it again with the create tool (new id)."
         else:
-            undo = "Permanent: the Autotask API has no undelete and this tool keeps no copy, so it cannot be undone."
+            undo = "Permanent: no undelete, cannot be undone."
         return f"Deletes one {name}{where} by id. {undo} {_DELETE.get(ent, '')}".strip()
     return op["summary"]
 
 
 def param_desc(op: dict, p: dict) -> str | None:
     """Better text for the id parameters of a change tool (they have none in the spec); ``None`` leaves the default."""
-    if p["wire"] == "id" and p["loc"] == "path":
-        return f"Id of the {label(op)} to {'delete' if op['method'] == 'DELETE' else 'use'}."
+    if p["wire"] == "id" and p["loc"] == "path":  # the description of the call already says which record
+        return None
     if p["wire"] == "parentId":
         return f"Id of the parent {_parent(op) or 'record'} record."
     return None
+
+
+_PATH = re.compile(r"\((GET|POST|PUT|PATCH|DELETE) /ATServicesRest/v1\.0/")
+_QUERY = re.compile(r"\(POST used only to carry the filter; read-only\)\. Body (\{\"Filter\":\[\{\"op\":\"gte\",\"field\":\"id\",\"value\":0\}\]\}) returns the first records by id; "
+                    r"\"IncludeFields\" picks fields\. At most 50 records per call \(\"MaxRecords\", default 50\); a cut answer says how to get the next page\. "
+                    r"Filter on built-in fields only; custom fields are withheld\.")
+_TEXT = (
+    ("(POST used only to carry the filter; read-only)", "(read-only)"),
+    ("Filter on built-in fields only.", "Built-in fields only."),
+    (' Body {"Filter":[{"op":"gte","field":"id","value":0}]}.', ""),
+    ("[high risk: may delete or irreversibly change data]", "[high risk]"),
+    ("[write: changes data]", "[write]"),
+    ("[high risk: changes data; adds a record and does not delete]", "[high risk: adds a record]"),
+    ("[sensitive data: may return personal, account or security-related details; secrets are withheld]", "[sensitive data; secrets withheld]"),
+    (" (child of a parent record) under the parent record (path parentId).", " (child records of parent_id)."),
+    (" (child of a parent record)", ""),
+)
+
+
+def wire_is_imp(op: dict, rest: str) -> bool:
+    return rest == "Impersonation Resource Key"
+
+
+def shorten(kind: str, op: dict, text: str) -> str:
+    """Shorter wording for the tool list; nothing that says what a call changes, whether a delete can be undone or how to page is dropped."""
+    if kind == "desc":
+        text = _PATH.sub(lambda m: f"({m.group(1)} /", text)
+        text = re.sub(r" \((GET|POST|PUT|PATCH|DELETE) /[^ ()]*\)", "", text)  # the method is in the annotations, the entity in the name
+        text = _QUERY.sub("(read-only). A cut answer says how to page; custom fields withheld.", text)
+        for a, b in _TEXT:
+            text = text.replace(a, b)
+        return text
+    if kind == "param":
+        loc, _, rest = text.partition("] ")
+        loc = loc.lstrip("[")
+        if wire_is_imp(op, rest):
+            return ""
+        if loc in ("path", "header") and rest.replace("_", "").replace(" ", "").lower() in (p["wire"].lower() for p in op["params"]):
+            return ""
+        rest = {"Records to return, 1-500 (default 100)": "Max records, 1-500 (default 100)",
+                "Records to skip (default 0); a cut answer names the next one": "Records to skip; a cut answer names the next offset"}.get(rest, rest)
+        return rest if loc in ("path", "header", "query") else text
+    if kind == "body" and "Documented fields (* = required): Filter*" in text:
+        return 'Query body {"Filter":[{"op":"gte","field":"id","value":0}]}; optional IncludeFields, MaxRecords<=50.' if "MaxRecords" in text else 'Query body {"Filter":[{"op":"gte","field":"id","value":0}]}.'
+    if kind == "body" and len(text) > 90:
+        cut = text[:90].rsplit(",", 1)[0]
+        return f"{cut}, ... (all fields: autotask_get_field_info)"
+    return text

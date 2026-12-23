@@ -110,7 +110,7 @@ HEAD_DUMP = textwrap.dedent("""
     from mcp.server.fastmcp import FastMCP
     from autotask_mcp.tools import generated as G, generated_rows
     m = FastMCP("x")
-    G.register(m, lambda: None, check_grant=lambda n: True, shape=generated_rows.shape)
+    G.register(m, lambda: None, check_grant=lambda n: True, shape=generated_rows.shape, served=("read",))
     ts = asyncio.run(m.list_tools())
     print(json.dumps(sorted((t.model_dump(mode="json") for t in ts), key=lambda t: t["name"]), sort_keys=True))
 """)
@@ -128,7 +128,8 @@ def test_served_tools_identical_to_head(tmp_path):
     script.write_text(HEAD_DUMP)
     old = subprocess.run([sys.executable, "-I", str(script), str(head)], capture_output=True, text=True, check=True).stdout
     new = subprocess.run([sys.executable, "-I", str(script), root], capture_output=True, text=True, check=True).stdout
-    assert old == new and len(json.loads(new)) > 300
+    old, new = ({t["name"]: t for t in json.loads(x)} for x in (old, new))
+    assert len(old) > 300 and old == {n: new[n] for n in old}  # the reads served before are unchanged
 
 
 # ---- restricted reads
@@ -178,8 +179,9 @@ async def test_secrets_and_withheld_never_returned():
         data = {"items": [item], "pageDetails": {}} if name != "autotask_get_ticket_webhooks" else {"item": item}
         _, seen = None, []
         text = await build(name, httpx.Response(200, json=data), seen)(**args)
+        own = ("S1", "S2") if name in generated.SECRET_TOOLS else ()  # the tool that returns the secret key, by design
         for s in ("S1", "S2", "S3", "S4", "S5", "S6", "S7", "S8", "S9", "S10", "S11", "S12"):
-            assert s not in text, (name, s)
+            assert (s in text) == (s in own), (name, s)
         assert '"ok":1' in text
 
 

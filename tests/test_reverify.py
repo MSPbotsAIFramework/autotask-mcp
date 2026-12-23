@@ -145,12 +145,13 @@ async def test_restricted_error_log_tools_return_no_hidden_field_and_send_no_hid
     assert out["error"]["code"] == "invalid_argument" and not seen
 
 
-def test_error_log_tools_are_not_served_and_hidden_without_grant():
+def test_error_log_tools_are_restricted_and_gated():
     names = {o["name"] for o in OPS if ENTITY in o["path"]}
     assert names and all(o["cls"] != "read" for o in OPS if o["name"] in names)
     mcp = FastMCP("t")
     generated.register(mcp, lambda: None, check_grant=explicit.opened)
-    assert not names & {t.name for t in mcp._tool_manager.list_tools()}
+    tools = {t.name: t for t in mcp._tool_manager.list_tools()}
+    assert names <= set(tools) and all(tools[n].meta[explicit.MARK] is True for n in names)
 
 
 def served_entities(op):
@@ -173,7 +174,7 @@ def test_served_read_answers_cannot_have_changed_by_the_new_drop_names():
 
 
 def test_old_and_new_ops_and_drop_prefix():
-    assert generated.SERVED == ("read",)
+    assert generated.SERVED == ("read", "restricted_read", "write", "high_risk")
     assert not EXCLUDED.keys() - {o["name"] for o in OPS}
 
 

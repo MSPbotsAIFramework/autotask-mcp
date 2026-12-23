@@ -163,6 +163,7 @@ UNTESTED = frozenset((
 ))
 from .required import REQUIRED  # noqa: F401
 from .fields import FIELDS  # noqa: F401
+from . import extra
 from . import companies_contacts, configuration_items, contracts, documents_kb, finance, inventory_products, meta, projects_tasks, resources_hr, tickets, webhooks
 OPS = [
     *companies_contacts.OPS,
@@ -176,6 +177,7 @@ OPS = [
     *resources_hr.OPS,
     *tickets.OPS,
     *webhooks.OPS,
+    *extra.OPS,
 ]
 
 # Cost, rate and margin fields of the entities that are read only through restricted tools (never returned, never filtered on).
@@ -184,6 +186,7 @@ DROP_FIELDS = DROP_FIELDS + (
     "internalCurrencyContractHourlyRate", "internalCurrencyOverageBillingRate", "internalCurrencyRate", "internalCurrencyUnitCost",
     "onetimeCost", "ourCost", "overageBillingRate", "perTicketRate", "periodCost", "quarterlyCost", "rate", "rateCostExpression",
     "semiannualCost", "totalCost", "vendorCost", "yearlyCost",
+    "rmmDeviceUrl", "paymentUrl",
     "homePhone", "payrollIdentifier", "payrollType", "accountingReferenceID", "webhookUrl", "deactivationUrl",
     # Webhook delivery logs echo the event body and the receiver's error text.
     "payload", "errorMessage",
@@ -658,3 +661,36 @@ ACK_ID = frozenset((
     'autotask_create_ticket_webhook_udf_fields_child',
     'autotask_update_ticket_webhook_udf_fields_child',
 ))
+
+# Attachment records carry the file as base64 in `data`.
+FILE_BODY_KEYS = ("data",)
+# Success answers of change calls carry the record id under this key.
+ACK_KEY = "itemId"
+NEVER_SERVED = frozenset()
+# Help text of change tools (generated_notes.py).
+from .. import generated_notes as _gn  # noqa: E402
+
+describe = _gn.describe
+param_desc = _gn.param_desc
+shorten = _gn.shorten
+
+# Tools that return a password / secret in plain text (name -> the field names only that tool returns). All are restricted_read.
+SECRET_TOOLS = {
+    "autotask_authenticate_api_user": ("authToken",),
+    "autotask_query_client_portal_users": ("password",),
+    "autotask_get_client_portal_users": ("password",),
+    "autotask_query_integration_vendor_insights": ("secret",),
+    "autotask_get_integration_vendor_insights": ("secret",),
+    "autotask_query_integration_vendor_widgets": ("secret",),
+    "autotask_get_integration_vendor_widgets": ("secret",),
+    **{f"autotask_{v}_{e}": ("secretKey",) for e in ("company_webhooks", "configuration_item_webhooks", "contact_webhooks",
+                                                   "ticket_note_webhooks", "ticket_webhooks") for v in ("query", "get")},
+}
+UNTESTED = frozenset(UNTESTED) | {"autotask_list_entity_fields"}
+
+# High-risk POSTs that only add a record are not destructive; stock moves, approvals and receiving stay destructive.
+_ACTIONS = {"autotask_create_inventory_stocked_items_remove_child", "autotask_create_inventory_stocked_items_transfer_child",
+            "autotask_create_inventory_transfers", "autotask_create_time_off_requests_approve_child",
+            "autotask_create_time_off_requests_reject_child", "autotask_create_purchase_order_item_receiving_child",
+            "autotask_create_ticket_change_request_approvals_child"}
+ADDITIVE = frozenset(o["name"] for o in OPS if o["cls"] == "high_risk" and o["method"] == "POST") - _ACTIONS

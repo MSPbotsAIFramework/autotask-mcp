@@ -98,14 +98,15 @@ def _fit(rows: list[Any], other: dict[str, Any]) -> list[Any]:
     """The first records that fit in one answer (at least one)."""
     out: list[Any] = []
     size = len(json.dumps(other, ensure_ascii=False))
+    budget = 10**9 if g._REVEAL.get() else BUDGET  # a secret tool's records are returned whole (the number of records is still capped)
     for row in rows:
         row = g.slim(row, 1)
         length = len(json.dumps(row, ensure_ascii=False, separators=(",", ":"))) + 1
-        if not out and size + length > BUDGET:  # one record alone is too long: name it, so that the paging goes on
+        if not out and size + length > budget:  # one record alone is too long: name it, so that the paging goes on
             row = {"id": row.get("id"), "_too_long": "Ask for this record with IncludeFields."} if isinstance(row, dict) else str(row)[: g.MAX_STR]
             length = len(json.dumps(row, ensure_ascii=False)) + 1
         size += length
-        if size > BUDGET:
+        if size > budget:
             break
         out.append(row)
     return out

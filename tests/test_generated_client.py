@@ -110,7 +110,9 @@ async def test_secrets_redacted_from_webhook_read():
         return httpx.Response(200, json={"item": {"id": 3, "name": "w", "secretKey": "TOPSECRET"}})
 
     out = await call(app(h), "autotask_get_ticket_webhooks", id=3)
-    assert out == {"item": {"id": 3, "name": "w"}}
+    assert out == {"item": {"id": 3, "name": "w", "secretKey": "TOPSECRET"}}  # the one tool that returns it, by design
+    out = await call(app(h), "autotask_get_ticket_webhook_fields_child", parent_id=3, id=1)
+    assert "TOPSECRET" not in json.dumps(out)
 
 
 async def test_unversioned_and_v2_paths_and_impersonation_header():
