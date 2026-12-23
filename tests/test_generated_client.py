@@ -62,6 +62,18 @@ async def test_query_post_is_retried_on_500_and_sends_filter():
     assert seen[0].headers["UserName"] == "api-user@example.com" and seen[0].headers["ApiIntegrationCode"] == "CODE"
 
 
+async def test_a_refused_query_says_why_and_is_not_retryable():
+    seen = []
+
+    def h(req):
+        seen.append(req)
+        return httpx.Response(500, json={"errors": ["The logged in Resource does not have the adequate permissions."]})
+
+    out = await call(app(h), "autotask_query_documents", body={"filter": [{"op": "exist", "field": "id"}]})
+    assert "adequate permissions" in out["error"]["message"] and out["error"]["retryable"] is False
+    assert len(seen) == 1
+
+
 async def test_write_is_sent_once():
     seen = []
 

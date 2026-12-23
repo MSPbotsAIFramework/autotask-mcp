@@ -5,7 +5,7 @@
 The generated tools call ``client.request(method, path, params=..., json_body=..., headers=...)`` with the
 operation path from the Autotask OpenAPI document (already prefixed with ``/ATServicesRest/<version>``).
 This adapter adds the request credentials, retries only reads (and the read-only POST ``/query`` and
-``/query/count`` calls; writes are retried on 429 only, so a slow 5xx cannot duplicate a change) and
+``/query/count`` calls; writes are sent once, so nothing can be changed twice) and
 removes secret fields (webhook secret keys, portal passwords, vendor secrets, tokens) from every response.
 """
 
@@ -33,6 +33,7 @@ class GenError(Exception):
     def __init__(self, err: ApiError):
         super().__init__(err.message)
         self.status_code = err.status
+        self.retryable = err.retryable
         self.err = err
         if err.status is None:  # no HTTP status: not_configured, network problems, bad JSON
             self._code = err.code
