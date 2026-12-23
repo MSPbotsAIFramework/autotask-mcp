@@ -89,3 +89,50 @@ async def test_assign_least_loaded_reports_a_failed_contact_after_creating(call,
     assert out["ticketID"] == 88 and out["created"] is True
     assert out["additionalContacts"][0]["state"] == KINDS[kind]
     assert "Ticket 88 was created" in out["warning"]
+
+
+@pytest.mark.parametrize("kind", ["429", "500"])
+@respx.mock
+async def test_remaining_contacts_are_not_sent_after_429_or_unknown(call, kind):
+    respx.post(f"{ZONE}/Tickets").mock(return_value=httpx.Response(200, json={"itemId": 77}))
+    extra = respx.post(f"{ZONE}/TicketAdditionalContacts").mock(side_effect=respond(kind))
+    out = await call(
+        "autotask_create_ticket", companyID=1, title="t", description="d", ticketAdditionalContacts=[12, 13, 14]
+    )
+    assert extra.call_count == 1
+    rows = out["additionalContacts"]
+    assert [r["contactID"] for r in rows] == [12, 13, 14]
+    assert all(r["state"] == "not_run" and r["added"] is False for r in rows[1:])
+    assert "was not sent" in out["warning"]
+
+
+@respx.mock
+async def test_refused_contact_does_not_stop_the_rest(call):
+    respx.post(f"{ZONE}/Tickets").mock(return_value=httpx.Response(200, json={"itemId": 77}))
+    extra = respx.post(f"{ZONE}/TicketAdditionalContacts").mock(
+        side_effect=[httpx.Response(400, json={"errors": ["bad"]}), httpx.Response(200, json={"itemId": 1})]
+    )
+    out = await call(
+        "autotask_create_ticket", companyID=1, title="t", description="d", ticketAdditionalContacts=[12, 13]
+    )
+    assert extra.call_count == 2 and out["additionalContacts"][1]["added"] is True
+
+
+@respx.mock
+async def test_ticket_post_without_id_reports_unknown_outcome(call):
+    respx.post(f"{ZONE}/Tickets").mock(return_value=httpx.Response(200, json={}))
+    extra = respx.post(f"{ZONE}/TicketAdditionalContacts").mock(return_value=httpx.Response(200, json={"itemId": 1}))
+    out = await call("autotask_create_ticket", companyID=1, title="t", description="d", ticketAdditionalContacts=[12])
+    assert extra.call_count == 0
+    assert out["id"] is None and out["created"] is None
+    assert "outcome is unknown" in out["warning"] and "Check for it before retrying" in out["warning"]
+    assert "NOT added" in out["warning"]
+
+
+@respx.mock
+async def test_warning_names_the_fallback_route_and_the_check(call):
+    respx.post(f"{ZONE}/Tickets").mock(return_value=httpx.Response(200, json={"itemId": 77}))
+    respx.post(f"{ZONE}/TicketAdditionalContacts").mock(return_value=httpx.Response(500))
+    out = await call("autotask_create_ticket", companyID=1, title="t", description="d", ticketAdditionalContacts=[12])
+    assert "404/405" in out["warning"] and "/Tickets/77/AdditionalContacts" in out["warning"]
+    assert "autotask_raw_request GET /Tickets/77/AdditionalContacts" in out["warning"]

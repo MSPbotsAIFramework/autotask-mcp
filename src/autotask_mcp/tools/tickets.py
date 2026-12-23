@@ -94,19 +94,46 @@ async def create_ticket_record(c: AutotaskClient, values: dict[str, Any]) -> dic
     if body.get("assignedResourceRoleID"):
         result["assignedResourceRoleID"] = body["assignedResourceRoleID"]
     extra = values.get("ticketAdditionalContacts") or []
-    if extra and ticket_id is not None:
-        contacts = [await _add_contact(c, int(ticket_id), int(cid)) for cid in extra]
+    if extra and ticket_id is None:
+        result["created"] = None
+        result["warning"] = (
+            "The ticket request returned no ticket id, so the outcome is unknown: the ticket may or may not "
+            "have been created. Check for it before retrying (do not create it again blindly). "
+            f"The additional contacts {list(extra)} were NOT added."
+        )
+    elif extra:
+        contacts: list[dict[str, Any]] = []
+        stopped = False
+        for cid in extra:
+            if stopped:
+                contacts.append(_not_sent(int(cid)))
+                continue
+            row = await _add_contact(c, int(ticket_id), int(cid))
+            contacts.append(row)
+            stopped = not row["added"] and row["state"] in ("not_run", "unknown")
         result["additionalContacts"] = contacts
         problems = [x for x in contacts if not x["added"]]
         if problems:
             result["warning"] = (
                 f"Ticket {ticket_id} was created. Not every additional contact was added: "
                 + "; ".join(f"contact {x['contactID']} {x['outcome']}" for x in problems)
-                + f". Do not create the ticket again. To finish, POST /TicketAdditionalContacts with "
-                f'{{"ticketID": {ticket_id}, "contactID": <id>}} through autotask_raw_request; '
-                "for an unknown outcome check the ticket's additional contacts first."
+                + ". Do not create the ticket again. To finish, POST /TicketAdditionalContacts with "
+                f'{{"ticketID": {ticket_id}, "contactID": <id>}} through autotask_raw_request '
+                f"(on 404/405 use POST /Tickets/{ticket_id}/AdditionalContacts with the same body). "
+                "For an unknown outcome, first check with autotask_raw_request GET "
+                f"/Tickets/{ticket_id}/AdditionalContacts."
             )
     return result
+
+
+def _not_sent(contact_id: int) -> dict[str, Any]:
+    return {
+        "contactID": contact_id,
+        "added": False,
+        "state": "not_run",
+        "outcome": "was not sent (an earlier contact write stopped the rest; it can be sent after checking)",
+        "retryable": True,
+    }
 
 
 async def _add_contact(c: AutotaskClient, ticket_id: int, contact_id: int) -> dict[str, Any]:
