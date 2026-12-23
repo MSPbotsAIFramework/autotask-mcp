@@ -15,7 +15,6 @@ from mcp.server.fastmcp.exceptions import ToolError
 
 from .. import _json
 from ..config import Settings
-from . import explicit
 from ._common import DESTRUCTIVE, READ, Args, Opt, Req, ToolInputError, tool
 
 META_TOOLS = {
@@ -256,8 +255,7 @@ def register(mcp: FastMCP, settings: Settings) -> None:
         name = (a.toolName or "").strip()
         if name in META_TOOLS:
             raise ToolInputError("execute_tool cannot call the discovery tools; call them directly.")
-        shown = [t for t in await mcp.list_tools() if explicit.opened() or not (t.meta or {}).get(explicit.MARK)]
-        if not any(t.name == name for t in shown):
+        if not any(t.name == name for t in await mcp.list_tools()):
             raise ToolInputError(f"Unknown tool {name!r}. Use autotask_list_categories to browse tools.")
         try:
             result = await mcp.call_tool(name, dict(a.arguments or {}))
