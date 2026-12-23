@@ -92,7 +92,7 @@ async def test_write_is_sent_once():
         return httpx.Response(429)
 
     out = await call(app(h2), "autotask_create_tickets", body={"title": "x"}, confirm=True)
-    assert len(seen) == 1 and out["error"]["retryable"] is False
+    assert len(seen) == 1 and out["error"]["retryable"] is True and "Nothing was changed" in out["error"]["message"]
 
 
 async def test_write_needs_confirm_and_grant():

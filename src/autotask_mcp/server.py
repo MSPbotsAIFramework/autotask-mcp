@@ -11,7 +11,7 @@ from starlette.routing import Mount, Route
 
 from .config import Settings
 from .credentials import CredentialMiddleware
-from .tools import generated
+from .tools import generated, generated_rows
 from .tools.generated_client import client_factory
 from .tools import (
     attachments,
@@ -72,7 +72,7 @@ def create_mcp(settings: Settings, check_grant=None) -> FastMCP:
         module.register(mcp, settings)
     # Spec-generated tools (every Autotask REST operation): all off by default. They are only registered when the
     # server is given a check_grant callable, carry _meta.requiresExplicitGrant=true and refuse to run without it.
-    generated.register(mcp, client_factory(settings), check_grant=check_grant)
+    generated.register(mcp, client_factory(settings), check_grant=check_grant, shape=generated_rows.shape)
     return mcp
 
 

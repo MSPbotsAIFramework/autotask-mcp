@@ -7,6 +7,7 @@ operation path from the Autotask OpenAPI document (already prefixed with ``/ATSe
 This adapter adds the request credentials, retries only reads (and the read-only POST ``/query`` and
 ``/query/count`` calls; writes are sent once, so nothing can be changed twice) and
 removes secret fields (webhook secret keys, portal passwords, vendor secrets, tokens) from every response.
+A query is rebuilt from the fields it may use before it is sent (``generated_rows.py``).
 """
 
 from typing import Any
@@ -14,6 +15,7 @@ from typing import Any
 from ..api import ApiError, AutotaskClient
 from ..config import Settings
 from ..credentials import Credentials, current
+from .generated_rows import checked_query
 
 _SECRET_KEYS = {"password", "secretkey", "secret", "authtoken", "accesstoken", "token", "apisecret"}
 
@@ -34,6 +36,7 @@ class GenError(Exception):
         super().__init__(err.message)
         self.status_code = err.status
         self.retryable = err.retryable
+        self.refused = err.code in ("invalid_argument", "unauthorized", "not_found", "rate_limited")
         self.err = err
         if err.status is None:  # no HTTP status: not_configured, network problems, bad JSON
             self._code = err.code
@@ -68,6 +71,8 @@ class GenClient:
         is_query = method == "POST" and path.rstrip("/").lower().endswith(("/query", "/query/count"))
         retry_5xx = (method == "GET" or is_query) and not side_effect  # GET-typed state changes (e.g. TimeOffRequests Approve) are never retried
         try:
+            if is_query:
+                json_body = checked_query(path, json_body)
             async with AutotaskClient(self._creds, self._settings, self._transport) as client:
                 data = await client.request(
                     method, path, params=params, body=json_body, headers=headers, absolute=True, retry_5xx=retry_5xx

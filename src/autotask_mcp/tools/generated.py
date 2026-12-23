@@ -118,7 +118,7 @@ def _ptype(p):
     return _PY.get(t, str)
 
 
-def _build_fn(op, client_factory, check_grant, guard=None):
+def _build_fn(op, client_factory, check_grant, guard=None, shape=None):
     gated = True  # every generated tool is off by default (lead supplement 2026-12-22 11:45), reads included
     confirm_needed = op["cls"] in ("write", "high_risk")
     # writes (incl. GET-typed writes) are never marked retryable; a read may use POST (a query with a JSON body)
@@ -223,24 +223,27 @@ def _build_fn(op, client_factory, check_grant, guard=None):
         except httpx.HTTPError:
             return error_envelope("upstream_error", "Network error calling the vendor API.", not is_write)
         except Exception as exc:  # vendor client errors carry status_code
+            if getattr(exc, "_code", None) and callable(getattr(exc, "to_envelope", None)):
+                return exc.to_envelope()  # vendor error with an explicit, actionable code (e.g. delegation not configured)
             st = getattr(exc, "status_code", None)
             if st is None:  # network error / timeout / any client failure without an HTTP status: envelope, never a bare ToolError
                 return error_envelope("upstream_error", "Network error calling the vendor API." + (" Could not confirm the change. Verify before retrying." if is_write else ""), not is_write)
             code = {400: "invalid_argument", 401: "unauthorized", 403: "unauthorized", 404: "not_found",
                     409: "conflict", 422: "invalid_argument", 429: "rate_limited"}.get(st, "upstream_error")
-            if getattr(exc, "_code", None) and callable(getattr(exc, "to_envelope", None)):
-                return exc.to_envelope()  # vendor error with an explicit, actionable code (e.g. delegation not configured)
             msg = str(exc)
-            if is_write:
+            refused = getattr(exc, "refused", None)  # the vendor said no, so nothing was changed; the client may know better than the status
+            refused = refused if isinstance(refused, bool) else 400 <= st < 500 and st != 408
+            if is_write and not refused:
                 msg = "Could not confirm the change. Verify before retrying."
             again = getattr(exc, "retryable", None)  # the client knows a refusal sent as a 500 from an outage
             again = again if isinstance(again, bool) else st in (0, 429) or st >= 500
-            return error_envelope(code, msg, again and not is_write, st)
+            return error_envelope(code, msg, st == 429 or (again and not is_write), st)  # 429: not carried out, so it can be sent again
         if data is None:
             if is_write:
                 return json.dumps({"ok": True})
             return json.dumps({"empty": True, "note": "The vendor answered without any content."})
-        return render(data)
+        text = shape(op, kw, data) if shape is not None else None  # vendor-specific paging
+        return render(data) if text is None else text
 
     fn.__signature__ = inspect.Signature(sig, return_annotation=str)
     fn.__annotations__ = {q.name: q.annotation for q in sig} | {"return": str}  # fastmcp>=2 reads annotations, not __signature__
@@ -258,7 +261,7 @@ def _add_tool(mcp, fn, **kw):
         mcp.add_tool(Tool.from_function(fn, **kw))
 
 
-def register(mcp, client_factory, *, check_grant=None, existing=(), guard=None, served=SERVED):
+def register(mcp, client_factory, *, check_grant=None, existing=(), guard=None, shape=None, served=SERVED):
     for op in OPS:
         if op["name"] in existing:
             continue
@@ -276,7 +279,7 @@ def register(mcp, client_factory, *, check_grant=None, existing=(), guard=None, 
             note += " [not yet tested with a live account]"
         _add_tool(
             mcp,
-            _build_fn(op, client_factory, check_grant, guard),
+            _build_fn(op, client_factory, check_grant, guard, shape),
             name=op["name"],
             description=(op["summary"] or op["name"]) + f" ({op['method']} {op['path']})" + note,
             annotations=_ann(op),

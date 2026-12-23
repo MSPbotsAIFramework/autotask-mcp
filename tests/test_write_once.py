@@ -64,12 +64,19 @@ async def test_write_answered_without_a_record_is_not_a_success(upstream, answer
 
 
 @pytest.mark.parametrize("write", WRITES)
-@pytest.mark.parametrize("outcome", [400, 401, 403, 404, 409, 422, 429, *NOT_SENT])
+@pytest.mark.parametrize("outcome", [400, 401, 403, 404, 409, 422, *NOT_SENT])
 async def test_refused_or_never_sent_is_not_called_unclear(upstream, outcome, write):
     error = await failure(upstream(outcome), write, body={"a": 1})
     assert len(upstream.seen) == 1
     assert error.retryable is False
     assert "may already" not in error.message
+
+
+@pytest.mark.parametrize("write", WRITES)
+async def test_write_refused_by_the_rate_limit_was_not_carried_out(upstream, write):
+    error = await failure(upstream(429), write, body={"a": 1})
+    assert len(upstream.seen) == 1
+    assert error.retryable is True and "Nothing was changed" in error.message and "may already" not in error.message
 
 
 @pytest.mark.parametrize("outcome", [429, 503, httpx.ReadTimeout])

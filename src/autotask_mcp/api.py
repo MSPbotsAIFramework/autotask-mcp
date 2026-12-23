@@ -307,7 +307,13 @@ class AutotaskClient:
             raise ApiError("upstream_error", message, False, status)
         if status >= 400:
             error = _status_to_error(status, _error_detail(response), business_rule=refused)
-            error.retryable = error.retryable and read
+            if status == 429 and not read:
+                error.message = (
+                    "Not carried out: Autotask refused the request because its API usage threshold was reached (429). "
+                    "Nothing was changed. Wait a moment, then it can be sent again."
+                )
+            else:
+                error.retryable = error.retryable and read
             raise error
         if status == 204:
             return None

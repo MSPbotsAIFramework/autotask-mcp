@@ -113,6 +113,10 @@ def _val(p):
 
 def _body(op):
     k = op["body"]["kind"]
+    if op["path"].endswith("/query"):  # a query is rebuilt from an allow list, see test_generated_review.py
+        return {"Filter": [{"op": "gte", "field": "id", "value": 0}], "MaxRecords": 5}
+    if op["path"].endswith("/query/count"):
+        return {"Filter": [{"op": "gte", "field": "id", "value": 0}]}
     return "<x/>" if k == "text" else {"k": "v"}
 
 
@@ -249,7 +253,8 @@ async def test_error_envelope(name):
                 return_value=httpx.Response(status, json={"message": "boom"}))
             data = json.loads(_text(await app.call_tool(name, _args(op))))
         assert data["error"]["code"] == code and data["error"]["http_status"] == status
-        assert data["error"]["retryable"] is (status != 404 and op["cls"] not in ("write", "high_risk"))  # a read may be a POST query
+        write = op["cls"] in ("write", "high_risk")  # a read may be a POST query
+        assert data["error"]["retryable"] is (status == 429 or (status == 500 and not write))
 
 
 @pytest.mark.asyncio
