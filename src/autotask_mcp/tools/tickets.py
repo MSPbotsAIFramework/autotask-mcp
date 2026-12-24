@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Tickets: search, details, create, update and least-loaded assignment."""
 
+import asyncio
 from typing import Any
 
 from mcp.server.fastmcp import FastMCP
@@ -27,6 +28,7 @@ from ._common import (
 from ._resolve import role_for
 
 COMPLETE_STATUS = 5  # system status "Complete"
+TICKET_NUMBER_TIMEOUT = 8.0  # seconds for reading the number back after a create, retries included
 
 RESOURCE_HELP = (
     "Assigned resource ID. Autotask also needs that resource's role: pass assignedResourceRoleID or "
@@ -124,6 +126,25 @@ async def create_ticket_record(c: AutotaskClient, values: dict[str, Any]) -> dic
                 f"/Tickets/{ticket_id}/AdditionalContacts."
             )
     return result
+
+
+async def _add_ticket_number(c: AutotaskClient, result: dict[str, Any]) -> None:
+    """Read the new ticket's number into ``result``. The ticket exists already, so this never raises."""
+    ticket_id = result["id"]
+    result["ticketNumber"] = None
+    if ticket_id is None:
+        return  # unknown outcome, create_ticket_record has already warned about it
+    try:
+        async with asyncio.timeout(TICKET_NUMBER_TIMEOUT):
+            result["ticketNumber"] = (await c.get_item("Tickets", int(ticket_id))).get("ticketNumber") or None
+    except Exception:  # whatever went wrong, an error here would make the caller create the ticket twice
+        pass
+    if result["ticketNumber"] is None:
+        note = (
+            f"Ticket {ticket_id} was created, but its ticket number could not be read back. Do not create the "
+            f"ticket again. To get the number, call autotask_get_ticket_details with ticketID {ticket_id}."
+        )
+        result["warning"] = f"{result['warning']} {note}" if result.get("warning") else note
 
 
 def _not_sent(contact_id: int) -> dict[str, Any]:
@@ -241,13 +262,16 @@ def register(mcp: FastMCP, settings: Settings) -> None:
         "autotask_create_ticket",
         "Create a ticket. Needs a company, title and description; status defaults to New. Autotask usually also "
         "requires priority, a queue or assignee and dueDateTime. Work type is billingCodeID "
-        "(autotask_search_billing_codes).",
+        "(autotask_search_billing_codes). Returns the new ticket's id and ticketNumber; when only "
+        "ticketNumber is null the ticket still exists, so do not create it again.",
         CREATE,
         *ticket_create_params(),
     )
     async def create_ticket(c: AutotaskClient, a: Args) -> Any:
         values = a.fields(TICKET_CREATE_FIELDS + ["assignedResourceRoleName", "ticketAdditionalContacts"])
-        return await create_ticket_record(c, values)
+        result = await create_ticket_record(c, values)
+        await _add_ticket_number(c, result)
+        return result
 
     @t(
         "autotask_update_ticket",

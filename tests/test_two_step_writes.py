@@ -69,6 +69,9 @@ async def test_create_ticket_refused_contact_gives_the_reason(call):
 async def test_create_ticket_without_failures_has_no_warning(call):
     respx.post(f"{ZONE}/Tickets").mock(return_value=httpx.Response(200, json={"itemId": 77}))
     respx.post(f"{ZONE}/TicketAdditionalContacts").mock(return_value=httpx.Response(200, json={"itemId": 1}))
+    respx.get(f"{ZONE}/Tickets/77").mock(
+        return_value=httpx.Response(200, json={"item": {"id": 77, "ticketNumber": "T20260101.0001"}})
+    )
     out = await call("autotask_create_ticket", companyID=1, title="t", description="d", ticketAdditionalContacts=[12])
     assert "warning" not in out and out["additionalContacts"] == [{"contactID": 12, "added": True}]
 
